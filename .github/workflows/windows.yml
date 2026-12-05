@@ -1,0 +1,144 @@
+name: Windows CI and release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows x64 build and tests
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check C++ formatting
+        shell: pwsh
+        run: |
+          $formatter = Get-Command clang-format -CommandType Application -ErrorAction SilentlyContinue
+          $clangFormat = if ($formatter) { $formatter.Source } else { Join-Path $env:ProgramFiles 'LLVM/bin/clang-format.exe' }
+          $sources = Get-ChildItem -Path src, tests -Recurse -File |
+            Where-Object { $_.Extension -in '.cpp', '.hpp' } | Select-Object -ExpandProperty FullName
+          & $clangFormat --version
+          & $clangFormat --dry-run --Werror @sources
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Validate release tag
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          $line = Select-String -LiteralPath CMakeLists.txt -Pattern '^project\(hot-sfxd VERSION ([0-9]+\.[0-9]+\.[0-9]+) '
+          $version = $line.Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw "Expected tag v$version." }
+          git merge-base --is-ancestor HEAD "refs/remotes/origin/$env:DEFAULT_BRANCH"
+          if ($LASTEXITCODE -ne 0) { throw 'Release tags must point to a commit on the default branch.' }
+
+      - name: Download verified OBS and Inno Setup
+        shell: pwsh
+        run: |
+          function Get-VerifiedDownload($url, $path, $sha256) {
+            Invoke-WebRequest -Uri $url -OutFile $path
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $sha256) {
+              throw "SHA-256 mismatch for $url."
+            }
+          }
+          $deps = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/hot-sfxd-deps"
+          $sdkZip = Join-Path $deps.FullName 'obs-source.zip'
+          $obsZip = Join-Path $deps.FullName 'obs-windows.zip'
+          $innoSetup = Join-Path $deps.FullName 'innosetup.exe'
+
+          Get-VerifiedDownload 'https://codeload.github.com/obsproject/obs-studio/zip/refs/tags/33.0.3' $sdkZip '85a9d6d3dcdb6c972a445e8f0b3c03e1db9d914e9666c3a94bf0a15df4cadce7'
+          Get-VerifiedDownload 'https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-Windows-x64.zip' $obsZip '18a68c325adbda6f6082d5281021a8d1e35a6432842800618e8690b71925c107'
+          Get-VerifiedDownload 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' $innoSetup '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0'
+
+          Expand-Archive -LiteralPath $sdkZip -DestinationPath $deps.FullName
+          $runtime = Join-Path $deps.FullName 'obs-runtime'
+          Expand-Archive -LiteralPath $obsZip -DestinationPath $runtime
+          $obsDll = @(Get-ChildItem -LiteralPath $runtime -Filter obs.dll -Recurse -File |
+            Where-Object { $_.Directory.Name -eq '64bit' -and $_.Directory.Parent.Name -eq 'bin' })
+          if ($obsDll.Count -ne 1) { throw 'Expected a single Windows x64 OBS runtime.' }
+          $innoDir = Join-Path $deps.FullName 'inno'
+          $install = Start-Process -FilePath $innoSetup -Wait -PassThru -WindowStyle Hidden -ArgumentList @(
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/PORTABLE=1', ('/DIR="{0}"' -f $innoDir)
+          )
+          if ($install.ExitCode -ne 0) { throw "Inno Setup installation failed ($($install.ExitCode))." }
+          "OBS_SOURCE_DIR=$(Join-Path $deps.FullName 'obs-studio-33.0.3')" >> $env:GITHUB_ENV
+          "OBS_INSTALL_DIR=$($obsDll[0].Directory.Parent.Parent.FullName)" >> $env:GITHUB_ENV
+          "INNO_COMPILER=$(Join-Path $innoDir 'ISCC.exe')" >> $env:GITHUB_ENV
+
+      - name: Build, test and package
+        shell: pwsh
+        run: |
+          ./scripts/build-windows.ps1 -ObsSourceDir $env:OBS_SOURCE_DIR -ObsInstallDir $env:OBS_INSTALL_DIR -InnoCompiler $env:INNO_COMPILER
+
+      - name: Test silent installation and removal
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem -Path 'dist/*-Setup.exe' -File | Select-Object -First 1
+          $plugin = Join-Path $env:ProgramData 'obs-studio/plugins/hot-sfxd'
+          $dll = Join-Path $plugin 'hot-sfxd.dll'
+          $log = Join-Path $env:RUNNER_TEMP 'hot-sfxd-setup.log'
+          $install = Start-Process -FilePath $installer.FullName -Wait -PassThru -WindowStyle Hidden -ArgumentList @(
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="{0}"' -f $log)
+          )
+          if ($install.ExitCode -ne 0) {
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
+            throw "Installer failed ($($install.ExitCode))."
+          }
+          if ((Get-FileHash -LiteralPath $dll).Hash -ne (Get-FileHash -LiteralPath 'dist/hot-sfxd/hot-sfxd.dll').Hash) {
+            throw 'The installed DLL differs from the staged DLL.'
+          }
+          foreach ($locale in 'en-US', 'ru-RU') {
+            if (!(Test-Path -LiteralPath (Join-Path $plugin "data/locale/$locale.ini"))) { throw "Missing $locale." }
+          }
+          $uninstaller = Join-Path $plugin 'unins000.exe'
+          $remove = Start-Process -FilePath $uninstaller -Wait -PassThru -WindowStyle Hidden -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath $dll)) { throw 'Plugin removal failed.' }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hot-sfxd-windows-x64
+          path: |
+            dist/Hot-sfxD-*-Windows-x64-Setup.exe
+            dist/Hot-sfxD-*-Windows-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hot-sfxd-windows-x64
+          path: release
+
+      - name: Verify and publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          cd release
+          sha256sum --strict --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" ./*-Setup.exe ./*.zip SHA256SUMS.txt \
+            --verify-tag --title "Hot sfxD $GITHUB_REF_NAME" --generate-notes \
+            --notes "Windows x64 build tested with OBS Studio 33.0.3. Close OBS before running the installer."
