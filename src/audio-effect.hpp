@@ -25,6 +25,7 @@ struct EffectDefinition {
     void (*defaults)(obs_data_t *);
     void (*properties)(obs_properties_t *);
     std::unique_ptr<AudioEffect> (*create)(std::uint32_t sample_rate);
+    const char *radio_cue_key;
 };
 
 inline constexpr std::size_t effect_count = 6;

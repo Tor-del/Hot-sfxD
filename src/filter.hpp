@@ -1,6 +1,8 @@
 #pragma once
 
 #include "audio-effect.hpp"
+#include "radio-cue.hpp"
+#include "radio-monitor.hpp"
 
 #include <obs.hpp>
 
@@ -17,6 +19,7 @@ inline constexpr auto active_effect_key = "active_effect";
 inline constexpr auto dry_preview_key = "dry.preview";
 inline constexpr auto hotkey_mode_key = "hotkey_mode";
 inline constexpr auto permanent_effect_key = "permanent_effect";
+inline constexpr auto radio_monitor_key = "radio_monitor";
 inline constexpr auto hold_mode = "hold";
 inline constexpr auto toggle_mode = "toggle";
 inline constexpr auto no_effect = effect_count;
@@ -32,14 +35,20 @@ struct EffectSlot {
     std::string preview_key;
     obs_hotkey_id hotkey = OBS_INVALID_HOTKEY_ID;
     std::atomic<bool> key_down{false};
+    std::atomic<bool> radio_enabled{false};
     std::atomic<std::uint64_t> press_order{0};
     std::atomic<std::uint64_t> preview_order{0};
 };
 
 struct Filter {
+    explicit Filter(std::uint32_t rate) : sample_rate(rate), radio(rate) {}
+
     obs_source_t *source;
     std::uint32_t sample_rate;
     std::size_t channels;
+    RadioCue radio;
+    RadioMonitor radio_monitor;
+    const EffectSlot *radio_owner = nullptr;
     std::array<EffectSlot, effect_count> slots;
     std::atomic<bool> toggle_hotkeys{false};
     std::atomic<std::size_t> permanent_effect{no_effect};
@@ -63,6 +72,7 @@ struct Filter {
 struct ActiveEffect {
     const EffectSlot *slot = nullptr;
     std::uint64_t press = 0;
+    bool dry_preview = false;
 };
 
 ActiveEffect active_effect(const Filter &filter);

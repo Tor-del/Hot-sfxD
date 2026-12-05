@@ -25,7 +25,11 @@ For manual installation, extract the release ZIP into `%ProgramData%\obs-studio\
 - **Hold** applies the effect while you hold its key. The most recently pressed key takes priority. Releasing all effect keys restores the permanent effect or the dry signal.
 - **Press to toggle** turns an effect on with one press and off with the next. If a temporary effect replaced the permanent one, switching it off restores the permanent effect. OBS starts with the saved permanent effect.
 
+**Voice Mail**, **Only The Twitter**, and **Receiver** play a short radio cue when they switch on or off. In Hold mode the cue plays when you press and when you release the key. It plays over the current voice signal, including the dry signal after release. Uncheck **Radio sound on and off** in any of the three effects to mute its cue. The bundled clip is independent of **Output gain**.
+
 ## Preview and monitoring
+
+Enable **Hear radio sounds locally** to hear the on/off cues through the monitoring device selected in OBS. This checkbox is off by default. It leaves the source's monitoring setting alone and sends only the cue to the monitoring device. If the source is already monitored, the cue is heard through that same source.
 
 Check **Preview** under an effect to hear it. Use **Preview without effects** at the top to compare it with the dry signal. The filter temporarily enables monitoring on that source through the monitoring device selected in OBS. Clear the checkbox or close the filter window to restore the previous monitoring mode. Preview affects the source's live audio, including active recordings and streams.
 
@@ -37,7 +41,9 @@ Each effect has its own **Output gain** from −60 to +20 dB. The default is +9.
 
 ## Adding an effect
 
-To add an FFT preset, define its frequency response and register it in `src/fft-presets.cpp`. Use a unique effect ID and add the display name to `data/locale`. Effects with other processing algorithms can implement `AudioEffect`. The filter handles hotkeys and preview, and passes `restart` when the selected processor should reset its audio state.
+To add an FFT preset, define its frequency response and register it in `src/fft-presets.cpp`. Use a unique effect ID and add the display name to `data/locale`. Effects with other processing algorithms can implement `AudioEffect`. The filter handles hotkeys, preview, and reset events.
+
+The bundled `data/radio.pcm` clip uses mono signed 16-bit little-endian PCM at 48 kHz. The plugin loads and resamples it before playback.
 
 ## Building from source
 
