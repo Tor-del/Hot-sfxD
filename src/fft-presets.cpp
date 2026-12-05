@@ -54,10 +54,13 @@ struct Preset {
     const char *name;
     std::span<const FrequencyPoint> points;
     Interpolation interpolation;
+    const char *radio_cue_key = nullptr;
 };
 
-constexpr Preset voice_mail_preset{"voice_mail", "VoiceMail", voice_mail_points, Interpolation::linear_hz};
-constexpr Preset receiver_preset{"receiver", "Receiver", receiver_points, Interpolation::linear_log_hz};
+constexpr Preset voice_mail_preset{"voice_mail", "VoiceMail", voice_mail_points, Interpolation::linear_hz,
+                                   "voice_mail.radio_cue"};
+constexpr Preset receiver_preset{"receiver", "Receiver", receiver_points, Interpolation::linear_log_hz,
+                                 "receiver.radio_cue"};
 constexpr Preset shallow_preset{"underwater_shallow", "UnderwaterShallow", underwater_shallow_points,
                                 Interpolation::pchip_log_hz};
 constexpr Preset deeper_preset{"underwater_deeper", "UnderwaterDeeper", underwater_deeper_points,
@@ -65,7 +68,7 @@ constexpr Preset deeper_preset{"underwater_deeper", "UnderwaterDeeper", underwat
 constexpr Preset club_preset{"club_downstairs", "ClubDownstairs", club_downstairs_points,
                              Interpolation::pchip_log_hz};
 constexpr Preset twitter_preset{"only_the_twitter", "OnlyTheTwitter", only_the_twitter_points,
-                                Interpolation::linear_log_hz};
+                                Interpolation::linear_log_hz, "only_the_twitter.radio_cue"};
 
 std::string intensity_key(const Preset &preset) { return std::string(preset.id) + ".intensity"; }
 
@@ -111,6 +114,8 @@ class FftEffect final : public AudioEffect {
 template <const Preset &preset> void defaults(obs_data_t *settings) {
     obs_data_set_default_double(settings, intensity_key(preset).c_str(), 100.0);
     obs_data_set_default_double(settings, volume_key(preset).c_str(), default_gain_db);
+    if constexpr (preset.radio_cue_key != nullptr)
+        obs_data_set_default_bool(settings, preset.radio_cue_key, true);
 }
 
 template <const Preset &preset> void properties(obs_properties_t *props) {
@@ -120,6 +125,8 @@ template <const Preset &preset> void properties(obs_properties_t *props) {
     auto *volume = obs_properties_add_float_slider(
         props, volume_key(preset).c_str(), obs_module_text("OutputGain"), min_gain_db, max_gain_db, 0.01);
     obs_property_float_set_suffix(volume, " dB");
+    if constexpr (preset.radio_cue_key != nullptr)
+        obs_properties_add_bool(props, preset.radio_cue_key, obs_module_text("RadioCue"));
 }
 
 template <const Preset &preset> std::unique_ptr<AudioEffect> create(std::uint32_t sample_rate) {
@@ -133,7 +140,7 @@ template <const Preset &preset> std::unique_ptr<AudioEffect> create(std::uint32_
 
 template <const Preset &preset>
 constexpr EffectDefinition definition{
-    preset.id, preset.name, defaults<preset>, properties<preset>, create<preset>,
+    preset.id, preset.name, defaults<preset>, properties<preset>, create<preset>, preset.radio_cue_key,
 };
 
 } // namespace

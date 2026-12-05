@@ -100,6 +100,10 @@ jobs:
           if ((Get-FileHash -LiteralPath $dll).Hash -ne (Get-FileHash -LiteralPath 'dist/hot-sfxd/hot-sfxd.dll').Hash) {
             throw 'The installed DLL differs from the staged DLL.'
           }
+          $installedCue = Join-Path $plugin 'data/radio.pcm'
+          if ((Get-FileHash -LiteralPath $installedCue -ErrorAction Stop).Hash -ne (Get-FileHash -LiteralPath 'data/radio.pcm').Hash) {
+            throw 'The installed radio cue differs from the source audio file.'
+          }
           foreach ($locale in 'en-US', 'ru-RU') {
             if (!(Test-Path -LiteralPath (Join-Path $plugin "data/locale/$locale.ini"))) { throw "Missing $locale." }
           }

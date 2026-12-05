@@ -223,6 +223,7 @@ obs_properties_t *properties(void *data) {
     obs_property_list_add_string(permanent, obs_module_text("PermanentEffect.Off"), "");
     for (const auto &effect : effects)
         obs_property_list_add_string(permanent, obs_module_text(effect.name), effect.id);
+    obs_properties_add_bool(props, radio_monitor_key, obs_module_text("RadioMonitor"));
 
     PreviewControls *controls = nullptr;
     if (filter) {

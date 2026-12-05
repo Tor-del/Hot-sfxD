@@ -19,7 +19,7 @@ std::size_t base_effect_index(const Filter &filter, std::size_t permanent) {
 
 ActiveEffect active_effect(const Filter &filter) {
     if (filter.dry_preview.load())
-        return {};
+        return {.dry_preview = true};
 
     const auto selected = base_effect_index(filter, filter.permanent_effect.load());
     const EffectSlot *base = selected == no_effect ? nullptr : &filter.slots[selected];
@@ -41,12 +41,14 @@ const char *name(void *) { return display_name; }
 void defaults(obs_data_t *settings) {
     obs_data_set_default_string(settings, hotkey_mode_key, hold_mode);
     obs_data_set_default_string(settings, permanent_effect_key, "");
+    obs_data_set_default_bool(settings, radio_monitor_key, false);
     for (const auto &effect : effects)
         effect.defaults(settings);
 }
 
 void update(void *data, obs_data_t *settings) {
     auto &filter = *static_cast<Filter *>(data);
+    filter.radio_monitor.set_enabled(obs_data_get_bool(settings, radio_monitor_key));
     const auto *before = filter.open_properties.load() != 0 ? visible_effect(filter) : nullptr;
     const bool toggle = std::string_view(obs_data_get_string(settings, hotkey_mode_key)) == toggle_mode;
     const bool mode_changed = filter.toggle_hotkeys.exchange(toggle) != toggle;
@@ -62,6 +64,8 @@ void update(void *data, obs_data_t *settings) {
         if (selection == slot.definition->id)
             permanent = i;
         slot.processor->update(settings);
+        const auto *radio_key = slot.definition->radio_cue_key;
+        slot.radio_enabled.store(radio_key && obs_data_get_bool(settings, radio_key));
     }
     if (filter.permanent_effect.exchange(permanent) != permanent || mode_changed)
         filter.toggled_effect.store(use_permanent_effect);
@@ -163,9 +167,8 @@ void *create(obs_data_t *settings, obs_source_t *source) {
         return nullptr;
 
     try {
-        auto filter = std::make_unique<Filter>();
+        auto filter = std::make_unique<Filter>(info.samples_per_sec);
         filter->source = source;
-        filter->sample_rate = info.samples_per_sec;
         filter->channels = std::min<std::size_t>(get_audio_channels(info.speakers), MAX_AUDIO_CHANNELS);
         for (std::size_t i = 0; i < effects.size(); ++i) {
             auto &slot = filter->slots[i];
@@ -198,24 +201,48 @@ void destroy(void *data) {
 
 obs_audio_data *process(void *data, obs_audio_data *audio) {
     auto &filter = *static_cast<Filter *>(data);
-    const auto [active, newest_press] = active_effect(filter);
-    const bool switched = filter.active_slot != active || filter.active_press != newest_press;
+    const auto [active, newest_press, dry_preview] = active_effect(filter);
+    const auto *previous = filter.active_slot;
+    const bool switched = previous != active || filter.active_press != newest_press;
     filter.active_slot = active;
     filter.active_press = newest_press;
-    if (!active)
-        return audio;
 
     const auto expected = filter.next_timestamp;
     const auto stamp = audio->timestamp;
     const auto drift = expected > stamp ? expected - stamp : stamp - expected;
-    const bool restart =
-        filter.reset_pending.exchange(false) || switched || (expected && stamp && drift > 100'000'000);
+    const bool reset = filter.reset_pending.exchange(false);
+    const bool discontinuity = expected && stamp && drift > 100'000'000;
     filter.next_timestamp = stamp ? stamp + 1'000'000'000ull * audio->frames / filter.sample_rate : 0;
+
+    const auto has_radio = [](const EffectSlot *slot) {
+        return slot && slot->radio_enabled.load() && slot->processor->is_active();
+    };
+    if (dry_preview || reset || discontinuity || (filter.radio_owner && !has_radio(filter.radio_owner))) {
+        filter.radio.stop();
+        filter.radio_owner = nullptr;
+    }
+
+    if (!dry_preview && active != previous) {
+        // A switch between two radio effects uses the same cue for both edges.
+        auto *cue_owner = has_radio(active) ? active : nullptr;
+        if (!cue_owner && !reset && has_radio(previous))
+            cue_owner = previous;
+        if (cue_owner) {
+            filter.radio.trigger();
+            filter.radio_owner = cue_owner;
+        }
+    }
+    if (!active && !filter.radio.playing())
+        return audio;
 
     std::array<float *, MAX_AUDIO_CHANNELS> planes{};
     for (std::size_t i = 0; i < filter.channels; ++i)
         planes[i] = reinterpret_cast<float *>(audio->data[i]);
-    active->processor->process(planes.data(), filter.channels, audio->frames, restart);
+    if (active)
+        active->processor->process(planes.data(), filter.channels, audio->frames,
+                                   reset || switched || discontinuity);
+    filter.radio_monitor.mix(filter.radio, obs_filter_get_parent(filter.source), planes.data(),
+                             filter.channels, *audio, filter.sample_rate);
     return audio;
 }
 

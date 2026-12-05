@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(hot-sfxd VERSION 2.0.0 LANGUAGES CXX)
+project(hot-sfxd VERSION 2.1.0 LANGUAGES CXX)
 
 find_package(libobs 33 CONFIG QUIET)
 if(NOT TARGET OBS::libobs)
@@ -15,6 +15,8 @@ add_library(${PROJECT_NAME} MODULE
     src/fft-presets.cpp
     src/frequency-response.cpp
     src/plugin.cpp
+    src/radio-cue.cpp
+    src/radio-monitor.cpp
     src/spectral-filter.cpp
 )
 target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_20)
